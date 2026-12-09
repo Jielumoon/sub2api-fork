@@ -55,6 +55,13 @@ function mountCard(item: UserMonitorView) {
 }
 
 describe('MonitorCard quota snapshot visibility', () => {
+  it('为 Ollama Cloud 保留上游图标配色', () => {
+    const wrapper = mountCard(makeItem({ provider: 'ollama_cloud' }))
+    expect(wrapper.find('header > span').classes()).toEqual(
+      expect.arrayContaining(['text-stone-600', 'dark:text-stone-300']),
+    )
+  })
+
   it('hides the quota block when the system switch is off even if data exists', () => {
     isQuotaVisible.mockReturnValue(false)
     const wrapper = mountCard(
