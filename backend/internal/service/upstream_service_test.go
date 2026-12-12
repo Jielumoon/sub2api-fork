@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 
@@ -114,11 +115,12 @@ func TestParseUpstreamUsageAllKeepsWalletZero(t *testing.T) {
 // ---------- 夹具 ----------
 
 type upstreamRepoStub struct {
-	items       map[int64]*Upstream
-	listErr     error
-	updated     []*UpstreamProbeSnapshot
-	lastProxy   *Proxy
-	casMismatch bool
+	items        map[int64]*Upstream
+	listErr      error
+	updated      []*UpstreamProbeSnapshot
+	lastProxy    *Proxy
+	casMismatch  bool
+	beforeUpdate func()
 }
 
 func (r *upstreamRepoStub) Create(_ context.Context, in *Upstream) error {
@@ -151,9 +153,15 @@ func (r *upstreamRepoStub) List(_ context.Context, _ pagination.PaginationParams
 }
 
 func (r *upstreamRepoStub) Update(_ context.Context, in UpstreamUpdate) (bool, error) {
+	if r.beforeUpdate != nil {
+		r.beforeUpdate()
+	}
 	item, ok := r.items[in.ID]
 	if !ok {
 		return false, ErrUpstreamNotFound
+	}
+	if item.ConfigVersion != in.ExpectedConfigVersion || item.BaseURL != in.BaseURL && (in.APIKeyEncrypted == nil || *in.APIKeyEncrypted == "" || *in.APIKeyEncrypted == item.APIKeyEncrypted) {
+		return false, ErrUpstreamConfigChanged
 	}
 	changed := item.BaseURL != in.BaseURL || item.ProxyID != nil && in.ProxyID == nil
 	if item.ProxyID != nil && in.ProxyID != nil && *item.ProxyID != *in.ProxyID {
@@ -567,9 +575,117 @@ func TestUpstreamServiceCreateEncryptsAndUpdateKeepsKey(t *testing.T) {
 	require.Equal(t, "enc:sk-secret-key", repo.items[created.ID].APIKeyEncrypted)
 
 	newKey := "sk-rotated"
-	_, err = svc.Update(context.Background(), created.ID, UpdateUpstreamInput{APIKey: &newKey})
+	baseURL := created.BaseURL
+	_, err = svc.Update(context.Background(), created.ID, UpdateUpstreamInput{BaseURL: &baseURL, APIKey: &newKey})
 	require.NoError(t, err)
 	require.Equal(t, "enc:sk-rotated", repo.items[created.ID].APIKeyEncrypted)
+}
+
+func TestNormalizeUpstreamURLForCompare(t *testing.T) {
+	for _, tt := range []struct{ raw, expected string }{
+		{" HTTPS://A.EXAMPLE/v1///?key=A#B ", "https://a.example/v1?key=A#B"},
+		{" https://[invalid/ ", "https://[invalid/"},
+		{" relative/path/ ", "relative/path/"},
+		{"https://a.example/v1%2F", "https://a.example/v1%2F"},
+	} {
+		t.Run(tt.raw, func(t *testing.T) {
+			require.Equal(t, tt.expected, normalizeUpstreamURLForCompare(tt.raw))
+		})
+	}
+}
+
+func TestUpstreamServiceUpdateEquivalentBaseURLKeepsOriginal(t *testing.T) {
+	for _, tt := range []struct {
+		name, original, updated string
+	}{
+		{"增加尾斜杠", "https://a.example/v1", " https://a.example/v1/// "},
+		{"删除尾斜杠", "https://a.example/v1/", "https://a.example/v1"},
+		{"主机大小写", "https://A.EXAMPLE/v1", "https://a.example/v1"},
+		{"协议大小写", "https://a.example/v1", "HTTPS://a.example/v1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &upstreamRepoStub{items: map[int64]*Upstream{1: {
+				ID: 1, Name: "主站", BaseURL: tt.original, APIKeyEncrypted: "enc:sk-a",
+				Enabled: true, IntervalMinutes: 15, ConfigVersion: "v1",
+			}}}
+			svc, _ := newUpstreamTestService(repo, &upstreamHTTPStub{}, nil)
+			probes := 0
+			svc.probeAsync = func(int64) { probes++ }
+			updated, err := svc.Update(context.Background(), 1, UpdateUpstreamInput{BaseURL: &tt.updated})
+			require.NoError(t, err)
+			require.Equal(t, tt.original, updated.BaseURL)
+			require.Equal(t, tt.original, repo.items[1].BaseURL)
+			require.Equal(t, "enc:sk-a", repo.items[1].APIKeyEncrypted)
+			require.Equal(t, "v1", repo.items[1].ConfigVersion)
+			require.Zero(t, probes)
+
+			newKey := "sk-new"
+			updated, err = svc.Update(context.Background(), 1, UpdateUpstreamInput{BaseURL: &tt.updated, APIKey: &newKey})
+			require.NoError(t, err)
+			require.Equal(t, strings.TrimRight(strings.TrimSpace(tt.updated), "/"), updated.BaseURL)
+			require.Equal(t, "enc:sk-new", repo.items[1].APIKeyEncrypted)
+			require.NotEqual(t, "v1", repo.items[1].ConfigVersion)
+			require.Equal(t, 1, probes)
+		})
+	}
+}
+
+func TestUpstreamServiceUpdateBindsKeyToBaseURL(t *testing.T) {
+	repo := &upstreamRepoStub{items: map[int64]*Upstream{}}
+	httpStub := &upstreamHTTPStub{request: func(req *http.Request, _ string) *http.Response {
+		require.Equal(t, "b.example", req.URL.Host)
+		require.Equal(t, "Bearer sk-b", req.Header.Get("Authorization"))
+		return upstreamJSONResponse(200, `{"mode":"unrestricted","balance":1}`)
+	}}
+	svc, _ := newUpstreamTestService(repo, httpStub, nil)
+	created, err := svc.Create(context.Background(), CreateUpstreamInput{Name: "主站", BaseURL: "https://a.example", APIKey: "sk-a"})
+	require.NoError(t, err)
+	probes := 0
+	svc.probeAsync = func(id int64) {
+		probes++
+		_, err := svc.ProbeUpstream(context.Background(), id)
+		require.NoError(t, err)
+	}
+	newURL, newKey, blank := "https://b.example", "sk-b", "  "
+	for _, candidate := range []string{newURL, "https://a.example:443", "https://a.example/a/.."} {
+		for _, key := range []*string{nil, &blank} {
+			_, err = svc.Update(context.Background(), created.ID, UpdateUpstreamInput{BaseURL: &candidate, APIKey: key})
+			require.ErrorIs(t, err, ErrUpstreamInvalidAPIKey)
+		}
+	}
+	_, err = svc.Update(context.Background(), created.ID, UpdateUpstreamInput{APIKey: &newKey})
+	require.ErrorIs(t, err, ErrUpstreamInvalidBaseURL)
+	require.Equal(t, created.BaseURL, repo.items[created.ID].BaseURL)
+	require.Equal(t, "enc:sk-a", repo.items[created.ID].APIKeyEncrypted)
+	require.Zero(t, probes)
+	require.Empty(t, httpStub.lastURL)
+	_, err = svc.Update(context.Background(), created.ID, UpdateUpstreamInput{BaseURL: &newURL, APIKey: &newKey})
+	require.NoError(t, err)
+	require.Equal(t, newURL, repo.items[created.ID].BaseURL)
+	require.Equal(t, "enc:sk-b", repo.items[created.ID].APIKeyEncrypted)
+	require.Equal(t, 1, probes)
+}
+
+func TestUpstreamServiceUpdateRejectsConcurrentConfigChange(t *testing.T) {
+	repo := &upstreamRepoStub{items: map[int64]*Upstream{}}
+	svc, _ := newUpstreamTestService(repo, &upstreamHTTPStub{}, nil)
+	created, err := svc.Create(context.Background(), CreateUpstreamInput{Name: "旧站", BaseURL: "https://a.example", APIKey: "sk-a"})
+	require.NoError(t, err)
+	probes := 0
+	svc.probeAsync = func(int64) { probes++ }
+	repo.beforeUpdate = func() {
+		current := repo.items[created.ID]
+		current.Name, current.BaseURL = "并发新站", "https://b.example"
+		current.APIKeyEncrypted, current.ConfigVersion = "enc:sk-b", "concurrent-version"
+	}
+	name := "陈旧改名"
+	_, err = svc.Update(context.Background(), created.ID, UpdateUpstreamInput{Name: &name})
+	require.ErrorIs(t, err, ErrUpstreamConfigChanged)
+	require.Equal(t, http.StatusConflict, infraerrors.Code(err))
+	require.Equal(t, "并发新站", repo.items[created.ID].Name)
+	require.Equal(t, "https://b.example", repo.items[created.ID].BaseURL)
+	require.Equal(t, "enc:sk-b", repo.items[created.ID].APIKeyEncrypted)
+	require.Zero(t, probes)
 }
 
 func TestUpstreamServiceUpdateConfigChangeResetsSnapshot(t *testing.T) {
@@ -594,7 +710,8 @@ func TestUpstreamServiceUpdateConfigChangeResetsSnapshot(t *testing.T) {
 
 	// 改地址：换版本、清快照、failure_count 归零。
 	baseURL := "https://other.example"
-	_, err = svc.Update(context.Background(), created.ID, UpdateUpstreamInput{BaseURL: &baseURL})
+	newKey := "sk-new-target"
+	_, err = svc.Update(context.Background(), created.ID, UpdateUpstreamInput{BaseURL: &baseURL, APIKey: &newKey})
 	require.NoError(t, err)
 	require.NotEqual(t, previousVersion, repo.items[created.ID].ConfigVersion)
 	require.Nil(t, repo.items[created.ID].Probe)

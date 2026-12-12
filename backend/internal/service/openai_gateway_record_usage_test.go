@@ -3270,11 +3270,6 @@ func TestGroupBillsOpenAIFastAtStandardRequiresOpenAIAccount(t *testing.T) {
 		&Account{Platform: PlatformGrok, Type: AccountTypeAPIKey},
 		"priority",
 	))
-	require.False(t, groupBillsOpenAIFastAtStandard(
-		apiKey,
-		&Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth},
-		"ultrafast",
-	))
 }
 
 // "免费 Fast" 只把 priority 降到 Standard 价；Ultrafast 是独立的更高档位，

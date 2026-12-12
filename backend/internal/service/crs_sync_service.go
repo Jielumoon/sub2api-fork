@@ -1264,6 +1264,9 @@ func (s *CRSSyncService) mapOrCreateProxy(ctx context.Context, enabled bool, cac
 		Password: password,
 		Status:   StatusActive,
 	}
+	if err := validateProxyUsernameTemplate(proxy); err != nil {
+		return nil, err
+	}
 	if err := s.proxyRepo.Create(ctx, proxy); err != nil {
 		return nil, err
 	}

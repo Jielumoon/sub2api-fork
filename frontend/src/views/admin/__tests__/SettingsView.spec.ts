@@ -762,9 +762,11 @@ describe("admin SettingsView payment visible method controls", () => {
 
     const selects = wrapper.findAll<HTMLSelectElement>('[data-testid="custom-menu-open-mode"]');
     expect(selects.map(select => select.element.value)).toEqual(["embed", "new_tab"]);
+    expect(wrapper.findAll('[data-testid="custom-menu-embed-warning"]')).toHaveLength(1);
     // new_tab 菜单项不显示「隐藏新窗口打开按钮」
     expect(wrapper.findAll('[data-testid="custom-menu-hide-open-button"]')).toHaveLength(2);
     await selects[0].setValue("embed_clean");
+    expect(wrapper.find('[data-testid="custom-menu-embed-warning"]').exists()).toBe(false);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
@@ -775,6 +777,25 @@ describe("admin SettingsView payment visible method controls", () => {
         menuItems[2],
       ],
     }));
+    wrapper.unmount();
+  });
+
+  it("新菜单默认不携带令牌，显式选择 embed 才展示风险提示", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await wrapper.get('[data-testid="custom-menu-add"]').trigger("click");
+    const select = wrapper.get<HTMLSelectElement>('[data-testid="custom-menu-open-mode"]');
+    expect(select.element.value).toBe("embed_clean");
+    expect(wrapper.find('[data-testid="custom-menu-embed-warning"]').exists()).toBe(false);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      custom_menu_items: [expect.objectContaining({ open_mode: "embed_clean" })],
+    }));
+    await select.setValue("embed");
+    expect(wrapper.get('[data-testid="custom-menu-embed-warning"]').text()).toBe(
+      "admin.settings.customMenu.embedTokenWarning",
+    );
     wrapper.unmount();
   });
 

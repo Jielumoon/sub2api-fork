@@ -13,7 +13,7 @@ import {
 import type { ModelPlazaGroup, PlazaModel, PlazaTimePricingPeriod } from '@/api/modelPlaza'
 import type { UserPricingInterval } from '@/api/channels'
 
-export const PER_MILLION = 1_000_000
+const PER_MILLION = 1_000_000
 
 /** 价格统一保底 2 位小数，更长的有效小数原样保留。 */
 const MIN_DECIMALS = 2
@@ -118,7 +118,7 @@ export function officialIntervals(m: Pick<PlazaModel, 'official_pricing'>): User
 }
 
 /** 按次 / 按图模式的阶梯定价（仅保留配了按次价的档位）。 */
-export function requestIntervals(m: PlazaModel): UserPricingInterval[] {
+function requestIntervals(m: PlazaModel): UserPricingInterval[] {
   return (m.pricing?.intervals ?? []).filter((iv) => iv.per_request_price != null)
 }
 

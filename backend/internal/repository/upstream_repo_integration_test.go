@@ -56,7 +56,8 @@ func TestUpstreamRepositoryProbeResultCAS(t *testing.T) {
 	// 只改名称／开关／周期：不换版本，不清快照。
 	changed, err := repo.Update(txCtx, service.UpstreamUpdate{
 		ID: u.ID, Name: "renamed", BaseURL: current.BaseURL, ProxyID: nil,
-		Enabled: false, IntervalMinutes: 30, NewConfigVersion: "v2",
+		ExpectedConfigVersion: current.ConfigVersion,
+		Enabled:               false, IntervalMinutes: 30, NewConfigVersion: "v2",
 	})
 	require.NoError(t, err)
 	require.False(t, changed)
@@ -70,7 +71,8 @@ func TestUpstreamRepositoryProbeResultCAS(t *testing.T) {
 	rotated := "cipher-b"
 	changed, err = repo.Update(txCtx, service.UpstreamUpdate{
 		ID: u.ID, Name: "renamed", BaseURL: current.BaseURL, APIKeyEncrypted: &rotated,
-		Enabled: true, IntervalMinutes: 30, NewConfigVersion: "v3",
+		ExpectedConfigVersion: current.ConfigVersion,
+		Enabled:               true, IntervalMinutes: 30, NewConfigVersion: "v3",
 	})
 	require.NoError(t, err)
 	require.True(t, changed)
@@ -83,13 +85,35 @@ func TestUpstreamRepositoryProbeResultCAS(t *testing.T) {
 	err = repo.UpdateProbeResult(txCtx, u.ID, loaded.ConfigVersion, nil, nil, snapshot)
 	require.ErrorIs(t, err, service.ErrUpstreamProbeIdentityChanged)
 
-	// 地址改回原值（B→A）同样换版本：v3 期间发出的请求写回仍被拒绝。
-	changed, err = repo.Update(txCtx, service.UpstreamUpdate{
+	// 改址必须携带新 Key，不能把旧站凭据静默带到新站。
+	change := service.UpstreamUpdate{
 		ID: u.ID, Name: "renamed", BaseURL: "https://other.example",
-		Enabled: true, IntervalMinutes: 30, NewConfigVersion: "v4",
-	})
+		ExpectedConfigVersion: current.ConfigVersion,
+		Enabled:               true, IntervalMinutes: 30, NewConfigVersion: "v4",
+	}
+	_, err = repo.Update(txCtx, change)
+	require.ErrorIs(t, err, service.ErrUpstreamConfigChanged)
+	newKey := "cipher-other"
+	change.APIKeyEncrypted = &newKey
+	changed, err = repo.Update(txCtx, change)
 	require.NoError(t, err)
 	require.True(t, changed)
+	_, err = repo.Update(txCtx, change)
+	require.ErrorIs(t, err, service.ErrUpstreamConfigChanged, "即使携带 Key，也必须拒绝陈旧版本")
+
+	// 旧写入不得改回原站；最新版本也不能在未传 Key 时改变当前地址。
+	change.BaseURL = current.BaseURL
+	change.APIKeyEncrypted = nil
+	_, err = repo.Update(txCtx, change)
+	require.ErrorIs(t, err, service.ErrUpstreamConfigChanged)
+	change.ExpectedConfigVersion = "v4"
+	_, err = repo.Update(txCtx, change)
+	require.ErrorIs(t, err, service.ErrUpstreamConfigChanged)
+	current, err = repo.GetByID(txCtx, u.ID)
+	require.NoError(t, err)
+	require.Equal(t, "https://other.example", current.BaseURL)
+	require.Equal(t, newKey, current.APIKeyEncrypted)
+	require.Equal(t, "v4", current.ConfigVersion)
 	err = repo.UpdateProbeResult(txCtx, u.ID, "v3", nil, nil, snapshot)
 	require.ErrorIs(t, err, service.ErrUpstreamProbeIdentityChanged)
 	require.NoError(t, repo.UpdateProbeResult(txCtx, u.ID, "v4", nil, nil, snapshot))
@@ -108,6 +132,27 @@ func TestUpstreamRepositoryProbeResultCAS(t *testing.T) {
 	require.NoError(t, rows.Close())
 	require.True(t, probeIsNull)
 	require.ErrorIs(t, repo.Delete(txCtx, u.ID), service.ErrUpstreamNotFound)
+}
+
+func TestUpstreamRepositoryUpdateRejectsReusedKeyOnBaseURLChange(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	repo := newUpstreamRepositoryWithSQL(tx.Client(), tx)
+	u := newTestUpstream("reused-key", nil)
+	require.NoError(t, repo.Create(ctx, u))
+	before, err := repo.GetByID(ctx, u.ID)
+	require.NoError(t, err)
+
+	changed, err := repo.Update(ctx, service.UpstreamUpdate{
+		ID: u.ID, Name: "新站", BaseURL: "https://other.example",
+		APIKeyEncrypted: &before.APIKeyEncrypted, ExpectedConfigVersion: before.ConfigVersion,
+		Enabled: false, IntervalMinutes: 30, NewConfigVersion: "v2",
+	})
+	require.ErrorIs(t, err, service.ErrUpstreamConfigChanged)
+	require.False(t, changed)
+	after, err := repo.GetByID(ctx, u.ID)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 }
 
 func TestUpstreamRepositoryProxyIdentityChange(t *testing.T) {

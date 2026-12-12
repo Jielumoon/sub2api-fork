@@ -756,6 +756,7 @@ export default {
         openModeEmbed: 'Embed (with user parameters)',
         openModeEmbedClean: 'Embed (no parameters)',
         openModeNewTab: 'Open in new tab',
+        embedTokenWarning: 'Warning: this mode sends the user’s login token in the URL, even to a different origin. The destination and its URL logs can expose the session. Enable it only for trusted integrations.',
         openModeHint:
           '"With user parameters" appends user_id, the login token and more to the URL; use it only for sites you trust. For third-party pages (such as a card shop), choose "no parameters" or "new tab".',
         iconSvg: 'SVG Icon',

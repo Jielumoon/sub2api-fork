@@ -592,6 +592,66 @@ func TestGPT63MappedAliasPersistentCeilingEnforcedAcrossHTTPFallbacks(t *testing
 	})
 }
 
+func TestGPT63ExplicitUltrafastRelayBilling(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, ignoreDefault := range []bool{false, true} {
+		for _, freeFast := range []bool{false, true} {
+			t.Run(fmt.Sprintf("ignore_default=%t/free_fast=%t", ignoreDefault, freeFast), func(t *testing.T) {
+				const body = `{"model":"gpt-6.3-astra","service_tier":"ultrafast","input":"hello","stream":false}`
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				upstream := &httpUpstreamRecorder{resp: &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body: io.NopCloser(strings.NewReader(
+						`{"id":"resp_gpt63_ultra","object":"response","status":"completed","model":"gpt-6.3-astra","service_tier":"default","output":[],"usage":{"input_tokens":100,"output_tokens":50}}`,
+					)),
+				}}
+				usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+				svc := newOpenAIRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+				svc.cfg = rawChatCompletionsTestConfig()
+				svc.httpUpstream = upstream
+				svc.settingService = NewSettingService(&openAIFastPolicyRepoStub{values: map[string]string{}}, svc.cfg)
+				account := rawChatCompletionsTestAccount()
+				account.Credentials["base_url"] = "https://relay.example"
+				account.Extra = map[string]any{
+					"openai_responses_supported":                    true,
+					OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: ignoreDefault,
+				}
+				group := &Group{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, RateMultiplier: 1, FreeOpenAIFast: freeFast, ForceOpenAIUltrafast: true}
+				ctx := context.WithValue(context.Background(), ctxkey.Group, group)
+				result, err := svc.Forward(ctx, c, account, []byte(body))
+				require.NoError(t, err)
+				var outbound map[string]any
+				require.NoError(t, json.Unmarshal(upstream.lastBody, &outbound))
+				require.Equal(t, "ultrafast", outbound["service_tier"])
+				require.Equal(t, "https://relay.example/v1/responses", upstream.lastReq.URL.String())
+				require.NotNil(t, result.ServiceTier)
+				require.Equal(t, "ultrafast", *result.ServiceTier)
+				require.Equal(t, "default", result.UpstreamResponseServiceTier)
+				require.Contains(t, rec.Body.String(), `"service_tier":"default"`)
+				err = svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+					Result: result, APIKey: &APIKey{ID: 1, GroupID: &group.ID, Group: group}, User: &User{ID: 1}, Account: account,
+				})
+				require.NoError(t, err)
+				require.NotNil(t, usageRepo.lastLog)
+				wantTier, multiplier := "default", 1.0
+				if ignoreDefault {
+					wantTier, multiplier = "ultrafast", 2
+				}
+				require.NotNil(t, usageRepo.lastLog.ServiceTier)
+				require.Equal(t, wantTier, *usageRepo.lastLog.ServiceTier)
+				// 6.3 使用通用 2×，免费 Fast 不豁免显式 Ultra，也不继承 6×。
+				standardCost := 100*8e-6 + 50*40e-6
+				require.InDelta(t, standardCost*multiplier, usageRepo.lastLog.TotalCost, 1e-12)
+				require.InDelta(t, standardCost*multiplier, usageRepo.lastLog.ActualCost, 1e-12)
+			})
+		}
+	}
+}
+
 func TestGPT63PricingAcrossTiersCacheTTLAndLongContext(t *testing.T) {
 	const model = "gpt-6.3-astra"
 	const unit = 8e-6

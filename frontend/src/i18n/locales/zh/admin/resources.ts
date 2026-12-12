@@ -285,6 +285,7 @@ export default {
         apiKey: '查询用 Key',
         apiKeyHint: '加密存储，保存后只显示掩码',
         apiKeyKeepHint: '留空表示不修改；填写新值会替换原 Key 并重新探测',
+        apiKeyNewSiteHint: '站点地址已修改，请输入新站点的查询用 Key；不能留空自动复用旧 Key。',
         proxy: '代理',
         interval: '探测间隔（分钟）',
         intervalHint: '5–1440 分钟，默认 15',
@@ -294,9 +295,11 @@ export default {
       errors: {
         required: '请填写名称和站点地址',
         apiKeyRequired: '请填写查询用 Key',
+        apiKeyNewSiteRequired: '修改站点地址时必须填写新的查询用 Key',
         interval: '探测间隔须为 5–1440 之间的整数',
         busy: '该上游正在探测中，请稍后再试',
         identityChanged: '探测期间配置已变更，结果已丢弃，请重新刷新',
+        configChanged: '该上游已被其他请求修改，请刷新列表并重新打开编辑后重试。',
         proxyNotFound: '所选代理不存在',
         invalidBaseUrl: '站点地址无效或不被允许'
       },

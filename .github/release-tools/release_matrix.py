@@ -18,10 +18,15 @@ FULL_CONFIG = Path('.goreleaser.yaml')
 SIMPLE_CONFIG = Path('.goreleaser.simple.yaml')
 VERSION_FILE = Path('backend/cmd/server/VERSION')
 VERSION_RE = re.compile(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?')
+STABLE_VERSION_RE = re.compile(r'\d+\.\d+\.\d+(?:-fork\.\d+)?')
 
 
 def config(simple=False):
     return yaml.safe_load((SIMPLE_CONFIG if simple else FULL_CONFIG).read_text())
+
+
+def stable_release(version, simple=False):
+    return not simple and STABLE_VERSION_RE.fullmatch(version) is not None
 
 
 def targets(simple=False):
@@ -78,6 +83,7 @@ def plan(args):
     result = {'sha': sha, 'tag': tag, 'version': version,
               'owner_lower': os.environ.get('GITHUB_REPOSITORY_OWNER', '').lower(),
               'simple': str(args.simple).lower(), 'dry_run': str(args.dry_run).lower(),
+              'stable': str(stable_release(version, args.simple)).lower(),
               'date': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
               'matrix': json.dumps({'include': targets(args.simple)}, separators=(',', ':'))}
     with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
@@ -99,6 +105,12 @@ def generate_config(args):
             build['ldflags'] = [re.sub(r'{{\s*\.Date\s*}}', '{{ .Env.RELEASE_DATE }}', flag)
                                 for flag in build.get('ldflags', [])]
     else:
+        version = os.environ['RELEASE_VERSION']
+        if not VERSION_RE.fullmatch(version):
+            raise ValueError('invalid release version')
+        stable = stable_release(version, args.simple)
+        data['release']['prerelease'] = False if stable else 'auto'
+        data['release']['make_latest'] = 'true' if stable else 'false'
         # Artifacts are supplied through the OSS extra_files mechanism. No build
         # is repeated on the publishing runner, and release templates stay intact.
         data['before'] = {'hooks': []}

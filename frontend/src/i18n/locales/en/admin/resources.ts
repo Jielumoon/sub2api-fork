@@ -287,6 +287,7 @@ export default {
         apiKey: 'Query Key',
         apiKeyHint: 'Stored encrypted; only a mask is shown after saving',
         apiKeyKeepHint: 'Leave blank to keep the current key; a new value replaces it and re-probes',
+        apiKeyNewSiteHint: 'The site URL has changed. Enter a new query key for this site; the old key cannot be reused automatically.',
         proxy: 'Proxy',
         interval: 'Probe interval (minutes)',
         intervalHint: '5–1440 minutes, default 15',
@@ -296,9 +297,11 @@ export default {
       errors: {
         required: 'Name and site URL are required',
         apiKeyRequired: 'Query key is required',
+        apiKeyNewSiteRequired: 'Enter a new query key when changing the site URL',
         interval: 'Probe interval must be an integer between 5 and 1440',
         busy: 'This upstream is being probed, please try again later',
         identityChanged: 'Configuration changed during the probe; the result was discarded, please refresh again',
+        configChanged: 'This upstream was changed by another request. Reload the list and reopen the editor before retrying.',
         proxyNotFound: 'The selected proxy does not exist',
         invalidBaseUrl: 'The site URL is invalid or not allowed'
       },

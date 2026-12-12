@@ -73,7 +73,8 @@ class ReleaseMatrixTest(unittest.TestCase):
         for simple in (False, True):
             with self.subTest(simple=simple):
                 original = release.config(simple)
-                release.generate_config(argparse.Namespace(mode='publish', simple=simple, output='publisher.yaml'))
+                with patch.dict(os.environ, {'RELEASE_VERSION': '9.8.7'}):
+                    release.generate_config(argparse.Namespace(mode='publish', simple=simple, output='publisher.yaml'))
                 data = yaml.safe_load(Path('publisher.yaml').read_text())
                 self.assertTrue(data['builds'][0]['skip'])
                 self.assertFalse(data['archives'])
@@ -85,6 +86,20 @@ class ReleaseMatrixTest(unittest.TestCase):
                     self.assertTrue(data['release']['skip_upload'])
                 else:
                     self.assertEqual(data['checksum']['extra_files'], data['release']['extra_files'])
+
+    def test_fork_is_stable_but_preview_and_simple_keep_their_channel(self):
+        cases = [('9.8.7-fork.10', False, True), ('9.8.7', False, True),
+                 ('9.8.7-alpha.1', False, False), ('9.8.7-beta.1', False, False),
+                 ('9.8.7-rc.1', False, False), ('9.8.7-simple', False, False),
+                 ('9.8.7-fork.1-rc.1', False, False), ('9.8.7-fork.10', True, False)]
+        for version, simple, stable in cases:
+            with self.subTest(version=version, simple=simple):
+                self.assertEqual(release.stable_release(version, simple), stable)
+                with patch.dict(os.environ, {'RELEASE_VERSION': version}):
+                    release.generate_config(argparse.Namespace(mode='publish', simple=simple, output='publisher.yaml'))
+                data = yaml.safe_load(Path('publisher.yaml').read_text())['release']
+                self.assertEqual(data['prerelease'], False if stable else 'auto')
+                self.assertEqual(data['make_latest'], 'true' if stable else 'false')
 
     def test_collect_and_verify_hash_and_source_binding(self):
         args = self.fixture_artifacts()
@@ -135,6 +150,7 @@ class ReleaseMatrixTest(unittest.TestCase):
             release.plan(args)
         output = dict(line.split('=', 1) for line in Path('outputs').read_text().splitlines())
         self.assertEqual(output['version'], '9.8.7')
+        self.assertEqual(output['stable'], 'true')
         self.assertEqual(release.VERSION_FILE.read_text(), '9.8.7\n')
 
     def test_plan_requires_a_tag_for_publication(self):
@@ -164,7 +180,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
                'DOCKER_LOG': str(Path('docker.log').resolve()), 'RUNNER_TEMP': self.temp.name,
                'RELEASE_VERSION': '9.8.7', 'RELEASE_SHA': 'a' * 40, 'GITHUB_REPOSITORY': 'ExampleOwner/sub2api-fork',
-               'DRY_RUN': 'true', 'SIMPLE_RELEASE': 'false', 'DOCKERHUB_USERNAME': 'skip'}
+               'DRY_RUN': 'true', 'SIMPLE_RELEASE': 'false', 'RELEASE_STABLE': 'true', 'DOCKERHUB_USERNAME': 'skip'}
         subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
         log = Path('docker.log').read_text()
         self.assertEqual(log.count('buildx build'), 2)
@@ -181,12 +197,15 @@ class ReleaseMatrixTest(unittest.TestCase):
         docker = fake_bin / 'docker'
         docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
         docker.chmod(0o755)
-        for simple in (False, True):
-            with self.subTest(simple=simple):
-                log_path = Path(f'docker-{simple}.log').resolve()
+        for version, simple in [('9.8.7', False), ('9.8.7', True), ('9.8.7-fork.10', False),
+                                ('9.8.7-alpha.1', False), ('9.8.7-beta.1', False),
+                                ('9.8.7-rc.1', False), ('9.8.7-simple', False)]:
+            with self.subTest(version=version, simple=simple):
+                log_path = Path(f'docker-{version}-{simple}.log').resolve()
                 env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
                        'DOCKER_LOG': str(log_path), 'RUNNER_TEMP': self.temp.name,
-                       'RELEASE_VERSION': '9.8.7', 'RELEASE_SHA': 'a' * 40, 'GITHUB_REPOSITORY': 'ExampleOwner/sub2api-fork',
+                       'RELEASE_VERSION': version, 'RELEASE_SHA': 'a' * 40, 'GITHUB_REPOSITORY': 'ExampleOwner/sub2api-fork',
+                       'RELEASE_STABLE': str(release.stable_release(version, simple)).lower(),
                        'DRY_RUN': 'false', 'SIMPLE_RELEASE': str(simple).lower(), 'DOCKERHUB_USERNAME': 'fixturehub'}
                 subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
                 log = log_path.read_text()
@@ -198,8 +217,25 @@ class ReleaseMatrixTest(unittest.TestCase):
                     self.assertIn('ghcr.io/exampleowner/sub2api-fork:latest', log)
                 else:
                     self.assertEqual(log.count('imagetools create'), 2)
-                    self.assertIn('fixturehub/sub2api:9.8', log)
-                    self.assertIn('ghcr.io/exampleowner/sub2api-fork:9', log)
+                    self.assertIn(f'--tag ghcr.io/exampleowner/sub2api-fork:{version} ', log)
+                    if release.stable_release(version):
+                        self.assertIn('fixturehub/sub2api:9.8 ', log)
+                        self.assertIn('ghcr.io/exampleowner/sub2api-fork:9 ', log)
+                        self.assertIn('ghcr.io/exampleowner/sub2api-fork:latest', log)
+                    else:
+                        self.assertNotIn(':latest', log)
+                        self.assertNotIn('sub2api-fork:9 ', log)
+                        self.assertNotIn('sub2api:9.8 ', log)
+
+    def test_notification_uses_the_fork_container_name(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/release.yml').read_text())
+        script = next(step['run'] for step in workflow['jobs']['release']['steps']
+                      if 'pkgs/container/' in step.get('run', ''))
+        line = next(line for line in script.splitlines() if 'pkgs/container/' in line)
+        result = subprocess.check_output(['bash', '-c', line + '\nprintf "%s" "$MESSAGE"'],
+                                         env={**os.environ, 'REPO': 'ExampleOwner/another-fork',
+                                              'GHCR_IMAGE': 'ghcr.io/exampleowner/another-fork'}, text=True)
+        self.assertIn('https://github.com/ExampleOwner/another-fork/pkgs/container/another-fork', result)
 
 
 

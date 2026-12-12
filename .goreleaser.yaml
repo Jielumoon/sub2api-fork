@@ -173,6 +173,7 @@ release:
     owner: "{{ .Env.GITHUB_REPO_OWNER }}"
     name: "{{ .Env.GITHUB_REPO_NAME }}"
   draft: false
+  # release_matrix.py 仅在完整正式版（含 fork.N）的 publisher 配置中关闭预发行标记。
   prerelease: auto
   name_template: "Sub2API {{.Version}}"
   # 完全使用 tag 消息作为 release 内容（通过环境变量传入）

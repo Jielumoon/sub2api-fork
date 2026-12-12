@@ -6878,7 +6878,7 @@
                     </label>
                     <select
                       :id="`custom-menu-open-mode-${index}`"
-                      :value="item.open_mode || 'embed'"
+                      :value="customMenuOpenMode(item)"
                       class="input text-sm"
                       data-testid="custom-menu-open-mode"
                       @change="
@@ -6898,6 +6898,14 @@
                     </select>
                     <p class="mt-1 text-xs text-gray-400">
                       {{ t("admin.settings.customMenu.openModeHint") }}
+                    </p>
+                    <p
+                      v-if="customMenuOpenMode(item) === 'embed'"
+                      class="mt-1 text-xs text-amber-600 dark:text-amber-400"
+                      role="note"
+                      data-testid="custom-menu-embed-warning"
+                    >
+                      {{ t("admin.settings.customMenu.embedTokenWarning") }}
                     </p>
                   </div>
 
@@ -6938,6 +6946,7 @@
               <button
                 type="button"
                 class="flex w-full items-center justify-center gap-2 rounded-lg border-2 border-dashed border-gray-300 py-3 text-sm text-gray-500 transition-colors hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:text-gray-400 dark:hover:border-primary-500 dark:hover:text-primary-400"
+                data-testid="custom-menu-add"
                 @click="addMenuItem"
               >
                 <svg
@@ -9077,7 +9086,7 @@ import AdminAccessKeysSettings from "@/components/admin/settings/AdminAccessKeys
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
 import { affiliatesAPI, type AffiliateAdminEntry, type SimpleUser as AffiliateSimpleUser } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
-import { customMenuMarkdownSlug } from "@/utils/customMenu";
+import { customMenuMarkdownSlug, customMenuOpenMode } from "@/utils/customMenu";
 import { useAppStore } from "@/stores";
 import { useAdminSettingsStore } from "@/stores/adminSettings";
 import { normalizeVisibleMethod } from "@/components/payment/paymentFlow";
@@ -10878,6 +10887,7 @@ function addMenuItem() {
     url: "",
     visibility: "user",
     sort_order: form.custom_menu_items.length,
+    open_mode: "embed_clean",
   });
 }
 

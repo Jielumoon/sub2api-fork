@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ var (
 		fmt.Sprintf("interval_minutes must be between %d and %d", upstreamMinIntervalMinutes, upstreamMaxIntervalMinutes),
 	)
 	ErrUpstreamProxyNotFound        = infraerrors.BadRequest("UPSTREAM_PROXY_NOT_FOUND", "proxy not found")
+	ErrUpstreamConfigChanged        = infraerrors.Conflict("UPSTREAM_CONFIG_CHANGED", "upstream configuration changed; reload and retry")
 	ErrUpstreamProbeIdentityChanged = infraerrors.Conflict("UPSTREAM_PROBE_IDENTITY_CHANGED", "upstream configuration changed during probe; retry the probe")
 	ErrUpstreamProbeBusy            = infraerrors.Conflict("UPSTREAM_PROBE_BUSY", "upstream is being probed, please refresh later")
 	ErrUpstreamProbeUnavailable     = infraerrors.ServiceUnavailable("UPSTREAM_PROBE_UNAVAILABLE", "upstream probe is unavailable")
@@ -73,14 +75,15 @@ func (u *Upstream) APIKeyConfigured() bool {
 // UpstreamUpdate 是仓储更新入参。APIKeyEncrypted 为 nil 表示不轮换。
 // 仓储在同一条 UPDATE 里比较地址／Key／代理与库内旧值，变化即换 NewConfigVersion 并清空快照。
 type UpstreamUpdate struct {
-	ID               int64
-	Name             string
-	BaseURL          string
-	APIKeyEncrypted  *string
-	ProxyID          *int64
-	Enabled          bool
-	IntervalMinutes  int
-	NewConfigVersion string
+	ID                    int64
+	Name                  string
+	BaseURL               string
+	APIKeyEncrypted       *string
+	ProxyID               *int64
+	Enabled               bool
+	IntervalMinutes       int
+	NewConfigVersion      string
+	ExpectedConfigVersion string
 }
 
 // UpstreamRepository 上游持久化接口。
@@ -254,13 +257,14 @@ func (s *UpstreamService) Update(ctx context.Context, id int64, in UpdateUpstrea
 		return nil, err
 	}
 	update := UpstreamUpdate{
-		ID:               id,
-		Name:             existing.Name,
-		BaseURL:          existing.BaseURL,
-		ProxyID:          existing.ProxyID,
-		Enabled:          existing.Enabled,
-		IntervalMinutes:  existing.IntervalMinutes,
-		NewConfigVersion: uuid.NewString(),
+		ID:                    id,
+		Name:                  existing.Name,
+		BaseURL:               existing.BaseURL,
+		ProxyID:               existing.ProxyID,
+		Enabled:               existing.Enabled,
+		IntervalMinutes:       existing.IntervalMinutes,
+		NewConfigVersion:      uuid.NewString(),
+		ExpectedConfigVersion: existing.ConfigVersion,
 	}
 	if in.Name != nil {
 		if update.Name, err = normalizeUpstreamName(*in.Name); err != nil {
@@ -271,6 +275,16 @@ func (s *UpstreamService) Update(ctx context.Context, id int64, in UpdateUpstrea
 		if update.BaseURL, err = s.normalizeBaseURL(*in.BaseURL); err != nil {
 			return nil, err
 		}
+	}
+	if in.APIKey == nil || strings.TrimSpace(*in.APIKey) == "" {
+		if normalizeUpstreamURLForCompare(update.BaseURL) != normalizeUpstreamURLForCompare(existing.BaseURL) {
+			return nil, ErrUpstreamInvalidAPIKey
+		}
+		update.BaseURL = existing.BaseURL
+	}
+	// 轮换凭据必须显式绑定地址，防止陈旧表单把旧站 Key 写到并发修改后的新站。
+	if in.APIKey != nil && strings.TrimSpace(*in.APIKey) != "" && in.BaseURL == nil {
+		return nil, ErrUpstreamInvalidBaseURL
 	}
 	if in.IntervalMinutes != nil {
 		if err := validateUpstreamInterval(*in.IntervalMinutes); err != nil {
@@ -325,6 +339,22 @@ func (s *UpstreamService) fillMask(u *Upstream) {
 		return
 	}
 	u.APIKeyMasked = MaskUpstreamAPIKey(plain)
+}
+
+func normalizeUpstreamURLForCompare(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return trimmed
+	}
+	parsed.Scheme = strings.ToLower(parsed.Scheme)
+	parsed.Host = strings.ToLower(parsed.Host)
+	parsed.RawPath = strings.TrimRight(parsed.EscapedPath(), "/")
+	parsed.Path, _ = url.PathUnescape(parsed.RawPath)
+	if parsed.Path == "" {
+		parsed.Path = "/"
+	}
+	return parsed.String()
 }
 
 func normalizeUpstreamName(raw string) (string, error) {

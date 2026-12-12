@@ -44,7 +44,7 @@ export type PlazaSort = 'default' | 'name' | 'price-asc' | 'price-desc'
 
 export type PlazaView = 'card' | 'table'
 
-export function offerRateOf(o: PlazaOffer): number {
+function offerRateOf(o: PlazaOffer): number {
   return offerRate(o.model, o.group)
 }
 
@@ -71,7 +71,7 @@ export function buildPlazaCatalog(groups: ModelPlazaGroup[]): PlazaCatalogEntry[
   return entries
 }
 
-export function matchesOffer(o: PlazaOffer, f: PlazaFilters): boolean {
+function matchesOffer(o: PlazaOffer, f: PlazaFilters): boolean {
   return (
     (f.platform === FILTER_ALL || o.model.platform === f.platform) &&
     (f.groupId === FILTER_ALL || o.group.id === f.groupId) &&

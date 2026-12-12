@@ -167,13 +167,13 @@
             type="password"
             autocomplete="new-password"
             maxlength="2000"
-            :required="editingId === null"
-            :placeholder="editingId === null ? '' : editingKeyMasked"
+            :required="editingId === null || baseURLChanged"
+            :placeholder="editingId === null || baseURLChanged ? '' : editingKeyMasked"
             class="input"
             aria-describedby="upstream-api-key-hint"
           />
           <p id="upstream-api-key-hint" class="input-hint">
-            {{ editingId === null ? t('admin.upstreams.form.apiKeyHint') : t('admin.upstreams.form.apiKeyKeepHint') }}
+            {{ editingId === null ? t('admin.upstreams.form.apiKeyHint') : baseURLChanged ? t('admin.upstreams.form.apiKeyNewSiteHint') : t('admin.upstreams.form.apiKeyKeepHint') }}
           </p>
         </div>
         <div>
@@ -280,6 +280,7 @@ const now = ref(Date.now())
 const errorMap = computed(() => ({
   UPSTREAM_PROBE_BUSY: t('admin.upstreams.errors.busy'),
   UPSTREAM_PROBE_IDENTITY_CHANGED: t('admin.upstreams.errors.identityChanged'),
+  UPSTREAM_CONFIG_CHANGED: t('admin.upstreams.errors.configChanged'),
   UPSTREAM_PROXY_NOT_FOUND: t('admin.upstreams.errors.proxyNotFound'),
   UPSTREAM_INVALID_BASE_URL: t('admin.upstreams.errors.invalidBaseUrl')
 }))
@@ -409,6 +410,24 @@ const emptyForm = () => ({
   interval_minutes: DEFAULT_INTERVAL as number | string
 })
 const form = reactive(emptyForm())
+function normalizeUpstreamURLForCompare(raw: string): string {
+  const trimmed = raw.trim()
+  try {
+    const parsed = new URL(trimmed)
+    if (!parsed.host) return trimmed
+    // 保留原始端口与路径，避免浏览器额外归一化后与后端判断不一致。
+    return trimmed.replace(
+      /^([^:]+:)(\/\/(?:[^/?#]*@)?)([^/?#]*)([^?#]*)/,
+      (_, scheme: string, prefix: string, host: string, path: string) =>
+        `${scheme.toLowerCase()}${prefix}${host.toLowerCase()}${path.replace(/\/+$/, '') || '/'}`
+    )
+  } catch {
+    return trimmed
+  }
+}
+
+const baseURLChanged = computed(() => editingOriginal.value !== null &&
+  normalizeUpstreamURLForCompare(form.base_url) !== normalizeUpstreamURLForCompare(editingOriginal.value.base_url))
 
 function openCreate() {
   Object.assign(form, emptyForm())
@@ -451,8 +470,8 @@ async function handleSubmit() {
     return
   }
   const original = editingOriginal.value
-  if (!original && !apiKey) {
-    appStore.showError(t('admin.upstreams.errors.apiKeyRequired'))
+  if ((!original || baseURLChanged.value) && !apiKey) {
+    appStore.showError(t(baseURLChanged.value ? 'admin.upstreams.errors.apiKeyNewSiteRequired' : 'admin.upstreams.errors.apiKeyRequired'))
     return
   }
   submitting.value = true
@@ -473,7 +492,8 @@ async function handleSubmit() {
       // 只提交实际变化的字段：空 Key 不轮换，代理未变不重复校验，避免无谓地作废已有快照
       const payload: UpdateUpstreamRequest = {}
       if (name !== original.name) payload.name = name
-      if (baseURL !== original.base_url) payload.base_url = baseURL
+      // 轮换 Key 时也绑定编辑页所见地址，不能静默复用并发写入的新目标。
+      if (baseURLChanged.value || apiKey) payload.base_url = baseURL
       if (apiKey) payload.api_key = apiKey
       if (form.proxy_id !== original.proxy_id) payload.proxy_id = form.proxy_id
       if (form.enabled !== original.enabled) payload.enabled = form.enabled

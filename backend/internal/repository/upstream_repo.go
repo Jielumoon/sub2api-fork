@@ -151,9 +151,10 @@ func (r *upstreamRepository) Update(ctx context.Context, in service.UpstreamUpda
 			failure_count = CASE WHEN %[1]s THEN 0 ELSE failure_count END,
 			last_error = CASE WHEN %[1]s THEN '' ELSE last_error END,
 			updated_at = NOW()
-		WHERE id = $1 AND deleted_at IS NULL
+		WHERE id = $1 AND deleted_at IS NULL AND config_version = $9::text
+			AND (base_url = $3::text OR (NULLIF($4::text, '') IS NOT NULL AND api_key_encrypted IS DISTINCT FROM $4::text))
 		RETURNING config_version = $8::text
-	`, refresh), in.ID, in.Name, in.BaseURL, apiKey, proxyID, in.Enabled, in.IntervalMinutes, in.NewConfigVersion)
+	`, refresh), in.ID, in.Name, in.BaseURL, apiKey, proxyID, in.Enabled, in.IntervalMinutes, in.NewConfigVersion, in.ExpectedConfigVersion)
 	if err != nil {
 		return false, err
 	}
@@ -162,7 +163,10 @@ func (r *upstreamRepository) Update(ctx context.Context, in service.UpstreamUpda
 		if err := rows.Err(); err != nil {
 			return false, err
 		}
-		return false, service.ErrUpstreamNotFound
+		if _, err := r.GetByID(ctx, in.ID); err != nil {
+			return false, err
+		}
+		return false, service.ErrUpstreamConfigChanged
 	}
 	if err := rows.Scan(&changed); err != nil {
 		return false, err

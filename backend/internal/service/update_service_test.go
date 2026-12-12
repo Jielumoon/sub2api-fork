@@ -15,6 +15,27 @@ type updateServiceCacheStub struct {
 	data string
 }
 
+func TestCompareVersionsForkRevision(t *testing.T) {
+	for _, tc := range []struct {
+		current, latest string
+		want            int
+	}{
+		{"0.2.29-fork.1", "v0.2.29-fork.2", -1},
+		{"v0.2.29-fork.2", "0.2.29-fork.10", -1},
+		{"0.2.29-fork.10", "0.2.29-fork.2", 1},
+		{"0.2.29-fork.2", "0.2.29-fork.2", 0},
+		{"0.2.29-fork.99", "0.2.30-fork.1", -1},
+		{"0.3.0-fork.1", "0.2.29-fork.99", 1},
+		{"0.2.29-beta.1", "0.2.29-fork.2", 0},
+		{"0.2.29-fork.2-rc.1", "0.2.29-fork.10", 0},
+		{"0.2.29", "0.2.29-fork.1", 0},
+	} {
+		t.Run(tc.current+"/"+tc.latest, func(t *testing.T) {
+			require.Equal(t, tc.want, compareVersions(tc.current, tc.latest))
+		})
+	}
+}
+
 func (s *updateServiceCacheStub) GetUpdateInfo(context.Context) (string, error) {
 	if s.data == "" {
 		return "", errors.New("cache miss")

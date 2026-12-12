@@ -751,6 +751,7 @@ export default {
         openModeEmbed: '站内打开（附带用户参数）',
         openModeEmbedClean: '站内打开（不附带任何参数）',
         openModeNewTab: '新标签页打开',
+        embedTokenWarning: '警告：此模式会通过 URL 向目标站点发送用户登录令牌，跨源站点也会收到；目标站点及其 URL 日志可能泄露会话。仅对可信集成显式启用。',
         openModeHint:
           '「附带用户参数」会在 URL 后拼接 user_id、登录 token 等，只用于自己信任的站点；第三方页面（如发卡店铺）请选「不附带任何参数」或「新标签页打开」。',
         iconSvg: 'SVG 图标',

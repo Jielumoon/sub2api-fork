@@ -650,7 +650,31 @@ func compareVersions(current, latest string) int {
 			return 1
 		}
 	}
+	currentFork, currentOK := forkRevision(current)
+	latestFork, latestOK := forkRevision(latest)
+	if currentOK && latestOK {
+		if currentFork < latestFork {
+			return -1
+		}
+		if currentFork > latestFork {
+			return 1
+		}
+	}
 	return 0
+}
+
+func forkRevision(v string) (int, bool) {
+	_, revision, ok := strings.Cut(v, "-fork.")
+	if !ok || revision == "" {
+		return 0, false
+	}
+	for _, c := range revision {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(revision)
+	return n, err == nil
 }
 
 func parseVersion(v string) [3]int {
