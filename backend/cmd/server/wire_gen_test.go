@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -9,6 +10,24 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+type lifecycleUpstreamRepository struct {
+	service.UpstreamRepository
+	probeContext chan context.Context
+}
+
+func (r *lifecycleUpstreamRepository) GetByID(_ context.Context, id int64) (*service.Upstream, error) {
+	return &service.Upstream{ID: id}, nil
+}
+
+func (r *lifecycleUpstreamRepository) Update(context.Context, service.UpstreamUpdate) (bool, error) {
+	return true, nil
+}
+
+func (r *lifecycleUpstreamRepository) UpdateProbeResult(ctx context.Context, _ int64, _ string, _ *int64, _ *service.Proxy, _ *service.UpstreamProbeSnapshot) error {
+	r.probeContext <- ctx
+	return nil
+}
 
 func TestProvideServiceBuildInfo(t *testing.T) {
 	in := handler.BuildInfo{
@@ -20,7 +39,7 @@ func TestProvideServiceBuildInfo(t *testing.T) {
 	require.Equal(t, in.BuildType, out.BuildType)
 }
 
-func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
+func TestProvideAppLifecycle_WithMinimalDependencies_NoPanic(t *testing.T) {
 	cfg := &config.Config{}
 
 	oauthSvc := service.NewOAuthService(nil, nil)
@@ -50,8 +69,21 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 	idempotencyCleanupSvc := service.NewIdempotencyCleanupService(nil, cfg)
 	schedulerSnapshotSvc := service.NewSchedulerSnapshotService(nil, nil, nil, nil, cfg)
 	opsSystemLogSinkSvc := service.NewOpsSystemLogSink(nil)
+	upstreamRepo := &lifecycleUpstreamRepository{probeContext: make(chan context.Context, 1)}
+	upstreamSvc := service.NewUpstreamService(upstreamRepo, nil, nil, nil)
+	t.Cleanup(upstreamSvc.Stop)
+	name := "更新后的上游"
+	_, err := upstreamSvc.Update(context.Background(), 1, service.UpdateUpstreamInput{Name: &name})
+	require.NoError(t, err)
+	var probeCtx context.Context
+	select {
+	case probeCtx = <-upstreamRepo.probeContext:
+	case <-time.After(5 * time.Second):
+		t.Fatal("未观察到上游后台探测")
+	}
+	require.NoError(t, probeCtx.Err())
 
-	cleanup := provideCleanup(
+	lifecycle := provideAppLifecycle(
 		nil, // entClient
 		nil, // redis
 		&service.OpsMetricsCollector{},
@@ -98,7 +130,7 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // channelMonitorV2Aggregator
 		nil, // quotaFlusher
 		nil, // upstreamBillingProbe
-		nil, // upstreamSvc
+		upstreamSvc,
 		nil, // ollamaCloudUsage
 		nil, // opencodeGoUsage
 		nil, // auditLog
@@ -107,7 +139,11 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // pluginManager
 	)
 
+	lifecycle.StopBackground()
+	require.ErrorIs(t, probeCtx.Err(), context.Canceled, "StopBackground 必须停止 UpstreamService")
 	require.NotPanics(t, func() {
-		cleanup()
+		lifecycle.StopBackground()
+		lifecycle.Cleanup()
+		lifecycle.Cleanup() // 退役停止与最终清理均可重复调用
 	})
 }
